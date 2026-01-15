@@ -1,0 +1,263 @@
+---
+title: "Cyber Security MOOC Learner Dropout Analysis"
+author: "Hoang Nguyen Lai"
+date: "`r Sys.Date()`"
+output:
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center"
+)
+knitr::opts_knit$set(root.dir= normalizePath('..'))
+```
+
+```{r load-project, include=FALSE}
+library('ProjectTemplate')
+load.project()
+```
+
+# Introduction
+
+This report applies the Cross-Industry Standard Process for Data Mining (CRISP-DM) to data from seven runs of the FutureLearn "Cyber Security: Safety at Home, Online, and in Life" MOOC, developed by Newcastle University. The stakeholders are Newcastle University (course provider) and FutureLearn (platform provider). High dropout rates in MOOCs lead to reduced revenue from certificate purchases, lower course ratings, and diminished reputation. Understanding where learners drop out enables targeted content improvements and early intervention strategies, ultimately improving completion rates and learner satisfaction.
+
+The research question is:
+
+> **"At what point in the course do learners drop out, and which steps have the lowest completion rates?"**
+
+This is valuable because identifying dropout points allows targeted content improvements and intervention strategies. The CRISP-DM process will be successful if we can identify specific steps or weeks where learner attrition is highest.
+
+# CRISP-DM Cycle 1
+
+## Business Understanding
+
+The course provider wants to understand learner engagement patterns. MOOCs typically have high dropout rates, which is often exceeding 90%, but understanding where dropout occurs enables targeted improvements to course content and learner support systems.
+
+## Data Understanding
+
+The dataset contains `r nrow(step_activity_all)` step-level records from `r n_distinct(step_activity_all$learner_id)` unique learners across `r n_distinct(step_activity_all$course_id)` course runs. Each record represents a learner visiting a specific step, with timestamps for first visit and completion.
+
+The primary dataset (`step_activity_all`) contains the following variables:
+
+- `course_id`: Integer identifying the course run (1-7)
+- `learner_id`: Unique character identifier for each learner
+- `step`: Numeric step identifier (e.g., 1.1, 1.2)
+- `week_number`: Integer indicating the week (1-3)
+- `step_number`: Integer indicating the step within each week
+- `first_visited_at`: Datetime of first visit
+- `last_completed_at`: Datetime of completion (NA if not completed)
+
+```{r data_quality, echo=FALSE}
+# Check data quality
+data_quality <- tibble(
+  Metric = c(
+    "Total Records",
+    "Unique Learners",
+    "Course Runs",
+    "Steps with NA Completion"
+  ),
+  Value = c(
+    format(nrow(step_activity_all), big.mark = ","),
+    format(n_distinct(step_activity_all$learner_id), big.mark = ","),
+    n_distinct(step_activity_all$course_id),
+    paste0(round(mean(is.na(step_activity_all$last_completed_at)) * 100, 1), "%")
+  )
+)
+
+knitr::kable(
+  data_quality,
+  caption = "Data Quality Summary",
+  align = c("l", "r"),
+  booktabs = TRUE
+) |>
+  kableExtra::kable_styling(latex_options = c("hold_position"))
+```
+
+The `last_completed_at` field is NA for `r round(mean(is.na(step_activity_all$last_completed_at)) * 100, 1)`% of records. This represents steps that were visited but not marked as meaningful data indicating partial engagement rather than missing values.
+
+## Data Preparation
+The `step_activity_all` dataset was selected because it provides granular step-level engagement data, enabling identification of specific dropout points. Alternative datasets such as `enrolments_all` provide only learner-level summaries, which cannot pinpoint problematic steps. Step-level data were aggregated to calculate the number of unique learners reaching each step and the completion rate per step. Summary statistics are shown in Table 2.
+
+```{r summary_stats, echo=FALSE}
+summary_stats <- step_summary |>
+  summarise(
+    Metric = c("Minimum", "1st Quartile", "Median", "Mean", "3rd Quartile", "Maximum"),
+    `Learners Visited` = c(
+      min(learners_visited),
+      quantile(learners_visited, 0.25),
+      median(learners_visited),
+      round(mean(learners_visited), 0),
+      quantile(learners_visited, 0.75),
+      max(learners_visited)
+    ),
+    `Completion Rate (%)` = c(
+      min(completion_rate),
+      quantile(completion_rate, 0.25),
+      median(completion_rate),
+      round(mean(completion_rate), 1),
+      quantile(completion_rate, 0.75),
+      max(completion_rate)
+    )
+  )
+
+knitr::kable(
+  summary_stats,
+  caption = "Summary Statistics for Step-Level Engagement",
+  align = c("l", "r", "r"),
+  booktabs = TRUE
+) |>
+  kableExtra::kable_styling(latex_options = c("hold_position"))
+```
+
+## Modelling
+
+Figure 1 shows the dropout curve across all course steps, illustrating how learner numbers decline as the course progresses.
+
+```{r drop_out_curve, echo=FALSE, message=FALSE, fig.cap="Learner dropout curve showing unique learners reaching each step. Vertical dashed lines indicate week boundaries.", fig.width=5.5, fig.height=4}
+# Calculate week boundaries
+week_starts <- step_summary |>
+  group_by(week_number) |>
+  summarise(first_step = min(step_order), .groups = "drop")
+
+ggplot(step_summary, aes(x = step_order, y = learners_visited)) +
+  geom_area(fill = "steelblue", alpha = 0.3) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_vline(
+    xintercept = week_starts$first_step,
+    linetype = "dashed",
+    color = "gray50",
+    alpha = 0.7
+  ) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    x = "Step (Sequential Order)",
+    y = "Unique Learners"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid.minor = element_blank()
+  )
+```
+
+The curve shows steep initial dropout, with learner numbers declining from `r max(step_summary$learners_visited)` at step 1 to `r min(step_summary$learners_visited)` by the final step: a retention rate of only `r round(min(step_summary$learners_visited) / max(step_summary$learners_visited) * 100, 1)`%
+
+Table 3 shows weekly retention patterns.
+
+```{r retention, echo=FALSE}
+weekly_retention <- step_activity_all |>
+  group_by(week_number) |>
+  summarise(
+    unique_learners = n_distinct(learner_id),
+    .groups = "drop"
+  ) |>
+  mutate(
+    pct_of_week1 = round(unique_learners / max(unique_learners) * 100, 1),
+    drop_from_previous = round((1 - unique_learners / lag(unique_learners)) * 100, 1)
+  )
+
+knitr::kable(
+  weekly_retention |>
+    mutate(unique_learners = format(unique_learners, big.mark = ",")) |>
+    select(
+      Week = week_number,
+      `Active Learners` = unique_learners,
+      `% of Week 1` = pct_of_week1,
+      `% Drop from Previous` = drop_from_previous
+    ),
+  caption = "Weekly Learner Retention",
+  align = c("c", "r", "r", "r"),
+  booktabs = TRUE
+) |>
+  kableExtra::kable_styling(latex_options = c("hold_position"))
+```
+
+## Evaluation
+
+Cycle 1 confirms substantial dropout occurs throughout the course, with the steepest decline in early steps. The largest single-week drop occurs between Week 1 and Week 2. However, this analysis does not identify which specific steps have unusually low completion rates. This will be addressed in Cycle 2.
+
+# CRISP-DM Cycle 2
+
+## Business Understanding
+
+Building on Cycle 1, the refined question is: which specific steps have the lowest completion rates? These represent potential content issues or difficulty spikes requiring review.
+
+## Data Understanding
+
+No additional data exploration is required. The `completion_rate` variable calculated in Cycle 1 can identify problem steps.
+
+## Data Preparation
+
+No additional preparation is needed. The analysis filters to steps with at least 1,000 visitors to ensure reliable completion rate estimates.
+
+## Modelling
+
+```{r define_problem_steps, echo=FALSE}
+problem_steps <- step_summary |>
+  filter(learners_visited >= 1000) |>
+  filter(completion_rate < 90) |>
+  arrange(completion_rate) |>
+  mutate(step_label = paste0("Week ", week_number, ", Step ", step_number))
+```
+
+The majority of steps have completion rates above 90%, indicating strong content engagement. However, `r nrow(problem_steps)` steps fall below this threshold and warrant review (Table 4).
+
+```{r complettion_rate, echo=FALSE}
+knitr::kable(
+  problem_steps |>
+    mutate(
+      learners_visited = format(learners_visited, big.mark = ","),
+      learners_completed = format(learners_completed, big.mark = ",")
+    ) |>
+    select(
+      Step = step_label,
+      Visitors = learners_visited,
+      Completed = learners_completed,
+      `Completion (%)` = completion_rate
+    ),
+  caption = "Steps with Lowest Completion Rates (Minimum 1,000 Visitors)",
+  align = c("l", "r", "r", "r"),
+  booktabs = TRUE
+) |>
+  kableExtra::kable_styling(latex_options = c("hold_position"))
+```
+
+Figure 2 visualises these problem steps.
+
+```{r visualise_problem_steps, echo=FALSE, message=FALSE, fig.cap="Steps with completion rate.",fig.width=5.5, fig.height=4}
+problem_steps |>
+  mutate(step_label = paste0("W", week_number, " S", step_number)) |>
+  ggplot(aes(x = reorder(step_label, completion_rate), y = completion_rate)) +
+  geom_col(fill = "steelblue", width = 0.7) +
+  geom_hline(yintercept = 90, linetype = "dashed", color = "gray50") +
+  geom_text(aes(label = paste0(completion_rate, "%")), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(limits = c(0, 100)) +
+  labs(
+    x = NULL,
+    y = "Completion Rate (%)",
+    caption = "Dashed line = 90% threshold"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+```
+
+Step-level completion rates are generally high (median 96.7%), suggesting well-designed content. Only `r nrow(problem_steps)` steps have completion rates below 90%, with the lowest being `r min(problem_steps$completion_rate)`% at `r problem_steps$step_label[1]`. These outliers should be prioritised for review.
+
+## Evaluation
+
+The success criteria stated in the introduction—identifying specific steps where learner attrition is highest—has been achieved. The analysis identified `r nrow(problem_steps)` steps with completion rates below 90%, with the lowest being `r min(problem_steps$completion_rate)`% at `r problem_steps$step_label[1]`. These steps should be reviewed for content difficulty, length, or engagement issues. Notably, several problem steps appear in Week 1, suggesting potential onboarding challenges.
+
+## Deployment
+
+The course provider should review the r nrow(problem_steps) steps with completion rates below r max(problem_steps$completion_rate)%, consider adding engagement prompts before high-dropout steps, and monitor whether completion rates improve in future course runs.
+
+## Conclusions
+
+This analysis follows the Cross-Industry Standard Process for Data Mining (CRISP-DM), a structured methodology comprising Business Understanding, Data Understanding, Data Preparation, Modelling, Evaluation, and Deployment phases. Two iterative cycles were conducted, with Cycle 2 refining the analysis based on Cycle 1 findings. The CRISP-DM process successfully identified dropout patterns and specific problem steps. Only r round(min(step_summary$learners_visited) / max(step_summary$learners_visited) * 100, 1)% of learners who started reached the final step, with the largest dropout occurring between Week 1 and Week 2. However, step-level completion is generally high (median 96.7%), with only r nrow(problem_steps) steps falling below 90%. Future work could examine whether quiz performance or learner demographics predict dropout, enabling early intervention for at-risk learners.
